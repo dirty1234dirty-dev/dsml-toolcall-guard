@@ -107,7 +107,7 @@ python scripts/install.py uninstall
 python -m unittest discover -s tests -v
 ```
 
-測試涵蓋標準、扭曲、截斷、純文件、transcript 備援、迴圈上限、上下文壓縮、MCP 握手與 hook 輸出等情境。
+測試涵蓋標準、扭曲、截斷、純文件、transcript 備援、迴圈上限、上下文壓縮、MCP 握手、hook 輸出與狀態遺失防護等情境。
 
 直接測試 hook：
 
@@ -242,7 +242,7 @@ dsml-toolcall-guard/
 │   ├── install.py            # 安裝／移除／狀態
 │   ├── scan_dsml.py          # 日誌掃描
 │   └── repair_dsml.py        # 還原／清除
-└── tests/test_guard.py       # 15 個離線測試
+└── tests/test_guard.py       # 16 個離線測試
 ```
 
 ## 關鍵字

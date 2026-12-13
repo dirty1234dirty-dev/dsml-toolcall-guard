@@ -339,7 +339,26 @@ def main() -> int:
     except ValueError:
         pass
 
+    prior_attempt, _ = read_attempts(session_id)
     attempt = bump_attempts(session_id)
+    if payload.get("stop_hook_active") is True and prior_attempt == 0:
+        # The host says this is a retry, but no attempt was persisted. The state
+        # directory is probably unwritable; stop instead of risking a loop.
+        log("state_unavailable", session=session_id, attempt=attempt)
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "systemMessage": (
+                        "DSML guard: a leak repeated but the attempt state could not be "
+                        "persisted, so automatic continuation was stopped to avoid a loop. "
+                        "Check DSML_GUARD_STATE_DIR or start a fresh session."
+                    )
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
     if attempt > limit:
         log(
             "cap_reached",

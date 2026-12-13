@@ -181,6 +181,17 @@ class StopHookTests(unittest.TestCase):
             codes = [self.run_hook(payload, tmp, "3", "0").returncode for _ in range(2)]
             self.assertEqual(codes, [2, 2])
 
+    def test_unpersisted_state_stops_instead_of_looping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = {
+                "session_id": "s8",
+                "last_assistant_message": FULL_BLOCK,
+                "stop_hook_active": True,
+            }
+            proc = self.run_hook(payload, tmp, "3", "2")
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn("state could not be persisted", proc.stdout)
+
 
 class McpTests(unittest.TestCase):
     def test_initialize_list_and_call(self):

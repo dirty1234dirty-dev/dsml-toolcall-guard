@@ -107,7 +107,7 @@ python scripts/install.py uninstall
 python -m unittest discover -s tests -v
 ```
 
-The suite covers canonical, mangled, truncated, documentation-only, transcript-fallback, loop-cap, context-compaction, MCP handshake, and hook-output cases.
+The suite covers canonical, mangled, truncated, documentation-only, transcript-fallback, loop-cap, context-compaction, MCP handshake, hook-output, and state-loss safety cases.
 
 To exercise the hook directly:
 
@@ -242,7 +242,7 @@ dsml-toolcall-guard/
 │   ├── install.py            # Install / uninstall / status
 │   ├── scan_dsml.py          # Log scanner
 │   └── repair_dsml.py        # Recover / scrub
-└── tests/test_guard.py       # 15 offline tests
+└── tests/test_guard.py       # 16 offline tests
 ```
 
 ## Keywords

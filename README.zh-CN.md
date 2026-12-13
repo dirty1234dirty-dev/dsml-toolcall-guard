@@ -107,7 +107,7 @@ python scripts/install.py uninstall
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖标准、扭曲、截断、纯文档、transcript 兜底、循环上限、上下文压缩、MCP 握手与 hook 输出等场景。
+测试覆盖标准、扭曲、截断、纯文档、transcript 兜底、循环上限、上下文压缩、MCP 握手、hook 输出与状态丢失防护等场景。
 
 直接测试 hook：
 
@@ -242,7 +242,7 @@ dsml-toolcall-guard/
 │   ├── install.py            # 安装／移除／状态
 │   ├── scan_dsml.py          # 日志扫描
 │   └── repair_dsml.py        # 还原／清理
-└── tests/test_guard.py       # 15 个离线测试
+└── tests/test_guard.py       # 16 个离线测试
 ```
 
 ## 关键词
