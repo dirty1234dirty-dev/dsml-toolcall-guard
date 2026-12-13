@@ -1,0 +1,43 @@
+name: DSML Toolcall Guard scan
+description: Scan an agent transcript or log for leaked DeepSeek DSML tool-call markup and fail when leaks are found.
+author: OLITHM
+branding:
+  icon: shield
+  color: red
+inputs:
+  file:
+    description: Transcript or log file to scan.
+    required: true
+  all-roles:
+    description: Also report hits attributed to the user role.
+    required: false
+    default: "false"
+  json:
+    description: Print machine-readable JSON instead of text.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+    - name: Scan for DSML leaks
+      shell: bash
+      env:
+        INPUT_FILE: ${{ inputs.file }}
+        INPUT_ALL_ROLES: ${{ inputs.all-roles }}
+        INPUT_JSON: ${{ inputs.json }}
+      run: |
+        set -euo pipefail
+        extra=""
+        if [ "${INPUT_ALL_ROLES}" = "true" ]; then extra="${extra} --all-roles"; fi
+        if [ "${INPUT_JSON}" = "true" ]; then extra="${extra} --json"; fi
+        set +e
+        python "${GITHUB_ACTION_PATH}/scripts/scan_dsml.py" ${extra} --file "${INPUT_FILE}"
+        status=$?
+        set -e
+        if [ "${status}" -eq 3 ]; then
+          echo "::error::DSML tool-call markup leaked into assistant output"
+        fi
+        exit "${status}"
