@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.dsml-bak
+.dsml-bak/
+*.log
+.venv/
+venv/

@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<absolute path to python>",
+            "args": ["<absolute path to dsml-toolcall-guard>/scripts/inject_guard.py"],
+            "name": "dsml-user-prompt",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<absolute path to python>",
+            "args": ["<absolute path to dsml-toolcall-guard>/scripts/dsml_stop_guard.py"],
+            "name": "dsml-stop-guard",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "mcpServers": {
+    "dsml-guard": {
+      "command": "<absolute path to python>",
+      "args": ["<absolute path to dsml-toolcall-guard>/scripts/mcp_server.py"],
+      "description": "DSML leak detection, recovery and transcript scrubbing",
+      "alwaysAllow": ["guard_check", "guard_recover", "guard_scrub", "guard_scan", "guard_status"]
+    }
+  }
+}
