@@ -10,6 +10,13 @@ the turn ended without the intended tool call. Exiting 2 with a reason on
 stderr rejects the stop, and Qoder feeds that reason back as the next turn, so
 the model continues the task instead of truncating.
 
+If the leak repeats, replaying the same poisoned history usually reproduces it.
+On the configured attempt the hook instead returns a Stop decision that clears
+the conversation context (`decision: block` + `hookSpecificOutput.clearContext`)
+and injects a bounded recovery brief, so the next turn continues the task
+without the contaminated transcript teaching the wrong format. The saved
+transcript is retained.
+
 A per-session cap prevents an infinite loop when the upstream keeps leaking.
 The hook exits 0 on clean text, which is the common case.
 """
@@ -28,8 +35,10 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import guard_core  # noqa: E402
+import repair_dsml  # noqa: E402
 
 DEFAULT_LIMIT = 3
+DEFAULT_COMPACT_AFTER = 2
 WINDOW_SECONDS = 30 * 60
 TAIL_BYTES = 512 * 1024
 
@@ -103,6 +112,14 @@ def clear_attempts(session_id: str) -> None:
         pass
 
 
+def compact_after() -> int:
+    raw = os.environ.get("DSML_GUARD_COMPACT_AFTER", str(DEFAULT_COMPACT_AFTER))
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_COMPACT_AFTER
+
+
 def _text_from_content(content) -> str:
     if isinstance(content, str):
         return content
@@ -170,6 +187,121 @@ def last_assistant_from_transcript(path_value) -> str:
     return found
 
 
+def transcript_records(path_value) -> list[dict]:
+    if not path_value:
+        return []
+    path = Path(str(path_value))
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > TAIL_BYTES:
+                handle.seek(size - TAIL_BYTES)
+            tail = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+
+    records = []
+    for line in tail.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def _user_text(record) -> str:
+    message = record.get("message")
+    if isinstance(message, dict) and message.get("role") == "user":
+        return _text_from_content(message.get("content"))
+    if record.get("role") == "user":
+        return _text_from_content(record.get("content"))
+    if record.get("type") == "user" and "content" in record:
+        return _text_from_content(record.get("content"))
+    return ""
+
+
+def _tool_uses(record) -> list[dict]:
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else record.get("content")
+    if not isinstance(content, list):
+        return []
+    return [block for block in content if isinstance(block, dict) and block.get("type") == "tool_use"]
+
+
+def _summarize_tool(block: dict) -> str:
+    name = str(block.get("name") or "tool")
+    payload = block.get("input") if isinstance(block.get("input"), dict) else {}
+    parts = []
+    for key in ("file_path", "path", "pattern", "command", "query", "url"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            parts.append(f"{key}={value.strip()[:120]}")
+    return f"{name}({', '.join(parts)})" if parts else name
+
+
+def _clip(text: str, limit: int) -> str:
+    text = re.sub(r"[ \t]+\n", "\n", text or "")
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def build_recovery_brief(payload: dict, result: dict, message: str) -> str:
+    """Summarize enough state for the next turn after context is cleared."""
+    records = transcript_records(payload.get("transcript_path"))
+
+    original = ""
+    for record in records:
+        text = _user_text(record).strip()
+        if text:
+            original = text
+            break
+    original = _clip(repair_dsml.scrub_text(original)[0], 800)
+
+    tools = []
+    for record in records:
+        for block in _tool_uses(record):
+            tools.append(_summarize_tool(block))
+    tools = tools[-6:]
+
+    progress = _clip(repair_dsml.scrub_text(message)[0], 900)
+
+    lines = ["Recovery brief (context was compacted, transcript saved):"]
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        lines.append(f"Working directory: {cwd.strip()}")
+    if original:
+        lines.append(f"Original request:\n{original}")
+    else:
+        lines.append("Original request: not available in the transcript; infer it from the progress below.")
+    if tools:
+        lines.append("Recent tool activity:")
+        lines.extend(f"- {item}" for item in tools)
+    if progress:
+        lines.append(f"Last visible progress before the leak:\n{progress}")
+    if result["calls"]:
+        lines.append("Recovered calls from the leaked block:")
+        for call in result["calls"]:
+            args = ", ".join(f"{key}={value!r}" for key, value in call["args"].items())
+            lines.append(f"- {call['tool']}({args})")
+    return "\n\n".join(lines)
+
+
+def write_brief(session_id: str, brief: str) -> None:
+    try:
+        path = state_dir() / f"stop-{session_key(session_id)}.brief.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(brief, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main() -> int:
     try:
         raw = sys.stdin.read()
@@ -229,6 +361,32 @@ def main() -> int:
                 ensure_ascii=False,
             )
         )
+        return 0
+
+    compact_at = compact_after()
+    if compact_at and attempt == compact_at:
+        brief = build_recovery_brief(payload, result, message)
+        write_brief(session_id, brief)
+        log(
+            "auto_compact",
+            session=session_id,
+            attempt=attempt,
+            state=result["state"],
+            markers=result["markers"],
+            tags=result["tags"],
+            recovered=[call["tool"] for call in result["calls"]],
+        )
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "decision": "block",
+                    "reason": guard_core.compact_reason(result, attempt, limit, brief),
+                    "hookSpecificOutput": {"hookEventName": "Stop", "clearContext": True},
+                },
+                ensure_ascii=False,
+            )
+        )
+        sys.stdout.flush()
         return 0
 
     reason = guard_core.continuation_reason(result, attempt, limit)

@@ -20,8 +20,9 @@ REMINDER = (
     "single or double bars included. To use a tool, call the tool. If a call fails, "
     "retry it as a real tool call with a corrected argument, or explain the failure; "
     "never describe the markup instead. A leaked block yields a turn with no visible "
-    "output. The Stop hook will auto-continue once it detects one; do not repeat the "
-    "leak and do not restart the answer."
+    "output. The Stop hook auto-continues on the first leak and clears the poisoned "
+    "context on a repeat leak, injecting a recovery brief. Do not repeat the leak, "
+    "do not restart the answer, and do not ask the user to restate the request."
 )
 
 

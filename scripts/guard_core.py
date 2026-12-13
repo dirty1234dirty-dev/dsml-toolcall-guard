@@ -113,6 +113,24 @@ def continuation_reason(result: dict, attempt: int, limit: int) -> str:
     )
 
 
+def compact_reason(result: dict, attempt: int, limit: int, brief: str) -> str:
+    """Instruction for a Stop decision that clears the poisoned context.
+
+    Repeated leaks usually mean the replayed history itself is teaching the
+    text-emulation path. Clearing context and supplying a bounded brief breaks
+    that loop without losing the task.
+    """
+    return (
+        "DSML guard: this turn leaked tool-call markup again, so the conversation "
+        "context was cleared for the next turn to break the replay loop. The saved "
+        "transcript is intact. Continue the same task from the recovery brief below. "
+        "Do not restart the task, do not ask the user to repeat the request, and do "
+        "not print DSML markup in any form; use real tool calls only. "
+        f"(Automatic continuation {attempt}/{limit}, context compaction applied.)\n\n"
+        f"{brief}"
+    )
+
+
 def summary_line(result: dict) -> str:
     tags = ",".join(result["tags"]) or "none"
     calls = len(result["calls"])

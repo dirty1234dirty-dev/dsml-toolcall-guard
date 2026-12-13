@@ -64,11 +64,12 @@ class InspectTests(unittest.TestCase):
 
 
 class StopHookTests(unittest.TestCase):
-    def run_hook(self, payload: dict, state_dir: str, limit: str = "3"):
+    def run_hook(self, payload: dict, state_dir: str, limit: str = "3", compact: str = "0"):
         env = dict(os.environ)
         env["DSML_GUARD_STATE_DIR"] = state_dir
         env["DSML_GUARD_LOG"] = str(Path(state_dir) / "guard.log")
         env["DSML_GUARD_MAX_CONTINUATIONS"] = limit
+        env["DSML_GUARD_COMPACT_AFTER"] = compact
         return subprocess.run(
             [sys.executable, str(SCRIPTS / "dsml_stop_guard.py")],
             input=json.dumps(payload),
@@ -127,6 +128,58 @@ class StopHookTests(unittest.TestCase):
             last = self.run_hook(payload, tmp, "2")
             self.assertEqual(last.returncode, 0)
             self.assertIn("systemMessage", last.stdout)
+
+    def test_repeat_leak_clears_context_with_recovery_brief(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = Path(tmp) / "session.jsonl"
+            records = [
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "Build the release poster for Douyin."}],
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "tool_use", "name": "Read", "input": {"file_path": "poster.md"}},
+                            {"type": "text", "text": f"Working.\n{FULL_BLOCK}"},
+                        ],
+                    },
+                },
+            ]
+            transcript.write_text(
+                "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8"
+            )
+            payload = {
+                "session_id": "s6",
+                "last_assistant_message": FULL_BLOCK,
+                "transcript_path": str(transcript),
+                "cwd": "C:\\work",
+            }
+            first = self.run_hook(payload, tmp, "3", "2")
+            self.assertEqual(first.returncode, 2)
+
+            second = self.run_hook(payload, tmp, "3", "2")
+            self.assertEqual(second.returncode, 0)
+            self.assertEqual(second.stderr, "")
+            output = json.loads(second.stdout)
+            self.assertEqual(output["decision"], "block")
+            self.assertEqual(output["hookSpecificOutput"]["hookEventName"], "Stop")
+            self.assertTrue(output["hookSpecificOutput"]["clearContext"])
+            self.assertIn("Build the release poster", output["reason"])
+            self.assertIn("Read(file_path=poster.md)", output["reason"])
+            self.assertNotIn(f"<{BAR}", output["reason"])
+            self.assertTrue((Path(tmp) / "stop-s6.brief.txt").exists())
+
+    def test_compaction_can_be_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = {"session_id": "s7", "last_assistant_message": FULL_BLOCK}
+            codes = [self.run_hook(payload, tmp, "3", "0").returncode for _ in range(2)]
+            self.assertEqual(codes, [2, 2])
 
 
 class McpTests(unittest.TestCase):

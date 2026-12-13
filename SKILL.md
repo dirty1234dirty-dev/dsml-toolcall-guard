@@ -1,6 +1,6 @@
 ---
 name: dsml-toolcall-guard
-description: Never emit DeepSeek DSML tool-call markup as visible text, and auto-recover when it still leaks. A Stop hook detects leaked markup, refuses to end the turn, and continues the reply instead of leaving it truncated; MCP tools check, recover and scrub. Use whenever a reply stops mid-sentence, a Continue produces no visible output, a tool call silently does nothing, the model is a DeepSeek/olithm/sheapi-family endpoint, or you need to scan Qoder/ZCode logs for leaked tool markup.
+description: Never emit DeepSeek DSML tool-call markup as visible text, and auto-recover when it still leaks. A Stop hook detects leaked markup, refuses to end the turn, continues the reply, and on a repeat leak clears the poisoned context and injects a recovery brief instead of leaving the task truncated. MCP tools check, recover, scrub and report status. Use whenever a reply stops mid-sentence, a Continue produces no visible output, a tool call silently does nothing, the model is a DeepSeek/sheapi/relay endpoint, or you need to scan Qoder/ZCode logs for leaked tool markup or a |DSML| loop.
 ---
 
 # DSML tool-call guard
@@ -26,6 +26,9 @@ ask you to stop is legitimate; the scanner distinguishes who said it.
 
 ## Automatic recovery (the part that prevents truncation)
 
+This is, to our knowledge, the first public automatic fix for `|DSML|` leaks:
+detection, continuation, and context compaction without manual repair.
+
 A skill alone cannot fix this failure: the model has to recognize the situation,
 and the failure mode *is* the model not recognizing it. Enforcement therefore
 lives in a **Stop hook**:
@@ -33,15 +36,32 @@ lives in a **Stop hook**:
 1. Qoder finishes a response and calls `Stop` with `last_assistant_message`.
 2. `scripts/dsml_stop_guard.py` strips fenced/inline code and looks for markup
    outside it.
-3. On a leak it exits `2` and writes a continuation instruction to stderr.
-   Qoder rejects the stop and feeds that instruction back as the next turn.
-4. The agent continues the same task, issuing the intended tool call through
-   the real tool channel instead of leaving a truncated reply.
-5. A per-session cap (default 3) stops the loop if the upstream keeps leaking.
+3. On the first leak it exits `2` and writes a continuation instruction to
+   stderr. Qoder rejects the stop and feeds that instruction back as the next
+   turn.
+4. On a repeat leak the history itself is treated as poisoned. The hook emits a
+   full Stop decision on stdout (`decision: block`, `hookSpecificOutput.clearContext: true`)
+   and exits `0`. Qoder clears the working context and continues from the
+   recovery brief in `reason`; the saved transcript is retained.
+5. The brief carries the original request, recent tool activity, the last
+   visible progress, and any recoverable calls, so the task continues instead
+   of restarting.
+6. A per-session cap (default 3) stops the loop if the upstream keeps leaking.
+   Compaction happens once per window, on attempt 2 by default.
 
 Clean text exits `0` and changes nothing. Markup that appears only inside code
 spans is treated as documentation and never blocks, so explaining this skill
 does not trigger it.
+
+### Why compaction is the escape hatch
+
+Leaks usually surface after the context/temperature state (`tmp`) has degraded:
+very long runs, a transcript that already contains a bad turn, or a relay that
+mis-serializes native tool calls. Because assistant turns are replayed as
+history, one leaked block teaches the next turn the same broken format. A plain
+continuation fixes the first occurrence; if it recurs, removing the bad history
+from the working context is what breaks the cycle. The transcript is kept on
+disk, so nothing is lost.
 
 Install the hook and MCP server for the current user:
 
@@ -64,7 +84,8 @@ When the model emits markup as text, three things go wrong in sequence:
 
 This is a real end-of-turn loop, not a UI bug. A leaked block also **poisons
 every later request** in the session, because prior assistant turns are replayed
-as history. The Stop hook breaks the loop; scrubbing repairs the history.
+as history. The Stop hook breaks the loop; compaction removes the poisoned
+examples from the working context; scrubbing repairs the history on disk.
 
 DeepSeek-family endpoints served through relays are the usual source.
 
@@ -94,7 +115,7 @@ exposes five read-only tools:
 | `guard_recover` | Parse complete blocks into real tool calls you can replay |
 | `guard_scrub` | Remove markup from text before it re-enters history |
 | `guard_scan` | Scan recent Qoder/ZCode logs for assistant-authored leaks |
-| `guard_status` | Confirm the Stop hook and MCP server are registered |
+| `guard_status` | Confirm the Stop hook and MCP server are registered; see `compact_after` and recent continue/compact events |
 
 MCP is request/response, so it cannot continue a turn by itself. The Stop hook
 is what makes continuation automatic; the tools are for diagnosis and repair.
@@ -160,7 +181,10 @@ helps:
   model that emits native tool calls.
 
 The hook is only as good as the host honoring Stop exit codes. If a client does
-not run Stop hooks, use the MCP tools or the CLI scripts manually.
+not run Stop hooks, use the MCP tools or the CLI scripts manually. Context
+compaction relies on the documented `decision: block` + `clearContext` Stop
+decision; hosts without it still receive the reason as a continuation prompt,
+which degrades gracefully.
 
 ## Note on "use a standalone Git Bash"
 

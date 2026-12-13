@@ -27,7 +27,7 @@ import repair_dsml  # noqa: E402
 import scan_dsml  # noqa: E402
 
 SERVER_NAME = "dsml-guard"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.0"
 
 TOOLS = [
     {
@@ -95,8 +95,8 @@ TOOLS = [
     {
         "name": "guard_status",
         "description": (
-            "Report whether the Stop hook and this MCP server are registered, plus recent "
-            "auto-continuation events."
+            "Report whether the Stop hook and this MCP server are registered, the "
+            "auto-compaction threshold, and recent continuation or compaction events."
         ),
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {"readOnlyHint": True},
@@ -194,16 +194,23 @@ def tool_status(args: dict) -> dict:
                 item = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if item.get("event") in ("auto_continue", "cap_reached", "error"):
+            if item.get("event") in ("auto_continue", "auto_compact", "cap_reached", "error"):
                 recent.append(item)
     except OSError:
         pass
+
+    try:
+        compact_at = max(0, int(os.environ.get("DSML_GUARD_COMPACT_AFTER", "2")))
+    except ValueError:
+        compact_at = 2
 
     return {
         "settings": str(settings),
         "settings_error": error,
         "stop_hook_registered": hook_found,
         "mcp_registered": mcp_found,
+        "compact_after": compact_at,
+        "auto_compaction": compact_at > 0,
         "recent_events": recent[-10:],
         "server_version": SERVER_VERSION,
     }

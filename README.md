@@ -6,14 +6,17 @@
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio-8B5CF6?style=flat-square">
   <img alt="Auto-continue" src="https://img.shields.io/badge/Stop%20hook-auto--continue-F59E0B?style=flat-square">
+  <img alt="Context compaction" src="https://img.shields.io/badge/context--compaction-0EA5E9?style=flat-square">
 </p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-**A Stop hook that refuses to let a DeepSeek-style tool-call leak truncate the turn.**
-When a model prints DSML tool-call markup as text instead of calling the tool, the response ends with no visible output and no action. This guard detects that leak, blocks the stop, and feeds a continuation instruction back to the agent — automatically. It also ships MCP tools to check, recover, and scrub the markup.
+**The first known automatic fix for DeepSeek-style DSML tool-call leaks.**
+When a model prints DSML tool-call markup as text instead of calling the tool, the reply ends with no visible output and no action. This guard detects the leak, blocks the stop, and feeds a continuation instruction back to the agent — automatically. If the leak repeats, it clears the poisoned context, injects a bounded recovery brief, and keeps the task moving. It also ships MCP tools to check, recover, and scrub the markup.
 
-> The failure this fixes: a reply stops mid-sentence, pressing Continue produces nothing, and every later request replays the poisoned turn. Auto-continuation is the enforcement layer; the MCP tools are the repair kit.
+> To the best of our knowledge, this is the first public project that automatically detects and recovers from `|DSML|` leaks instead of leaving the turn truncated. If you know of an earlier one, open an issue and we will link it.
+
+> The failure this fixes: a reply stops mid-sentence, pressing Continue produces nothing, and every later request replays the poisoned turn. Auto-continuation is the enforcement layer; context compaction is the loop breaker; the MCP tools are the repair kit.
 
 ## What it detects
 
@@ -42,12 +45,34 @@ Stop hook reads last_assistant_message
         └── leak outside code spans
                 │
                 ├── attempt 1: "continue the task, call the tool for real"
-                ├── attempt 2: "stop using the text path, complete the task"
+                ├── attempt 2: clear context + recovery brief (compaction)
                 ├── attempt 3: "final automatic continuation"
                 └── attempt 4: allow stop, show a system message (loop cap)
 ```
 
-The hook exits `2` with the instruction on stderr. Qoder rejects the stop and runs that instruction as the next turn. If a complete block survived, the instruction lists the recoverable tool names; otherwise it tells the model to re-derive the action from the request. The cap prevents an infinite loop when the upstream keeps leaking.
+On the first leak the hook exits `2` with the instruction on stderr. Qoder rejects the stop and runs that instruction as the next turn. If a complete block survived, the instruction lists the recoverable tool names; otherwise it tells the model to re-derive the action from the request.
+
+On a repeat leak the history itself is considered poisoned. The hook writes a full Stop decision to stdout and exits `0`:
+
+```json
+{
+  "decision": "block",
+  "reason": "…recovery brief…",
+  "hookSpecificOutput": { "hookEventName": "Stop", "clearContext": true }
+}
+```
+
+Qoder clears the conversation context for the next turn and continues from `reason`, while the saved transcript is retained. The brief carries the original request, recent tool activity, the last visible progress, and any recoverable calls, so the task does not restart. This is the temporary escape from the `|DSML|` loop: replaying the contaminated history is what keeps reproducing the leak.
+
+## Why leaks loop, and why compaction breaks it
+
+DSML leaks usually surface after the session's context/temperature state (often referred to as `tmp`) has degraded: very long runs, a transcript already containing a bad turn, or a relay that mis-serializes native tool calls. One leaked block then teaches every later request the same broken format, because assistant turns are replayed as history.
+
+- **First leak:** a normal continuation is enough; the task just needs to finish.
+- **Repeat leak:** the history is the problem, not the instruction. Clearing it removes the bad examples from the working context.
+- **Transcript safety:** the on-disk transcript is never deleted by the clear, so nothing is lost.
+
+This does not repair the upstream model or relay. It gives you an automatic, bounded way out of the loop until you can switch to a native structured tool-call endpoint.
 
 ## Quick start
 
@@ -82,7 +107,7 @@ python scripts/install.py uninstall
 python -m unittest discover -s tests -v
 ```
 
-The suite covers canonical, mangled, truncated, documentation-only, transcript-fallback, loop-cap, MCP handshake, and hook-output cases.
+The suite covers canonical, mangled, truncated, documentation-only, transcript-fallback, loop-cap, context-compaction, MCP handshake, and hook-output cases.
 
 To exercise the hook directly:
 
@@ -110,7 +135,7 @@ Registered as the `dsml-guard` stdio server. All five tools are read-only.
 | `guard_recover` | `text` | Complete blocks parsed into `{tool, args}` calls to replay |
 | `guard_scrub` | `text` | Cleaned text plus the number of markers removed |
 | `guard_scan` | `days`, `limit` | Recent Qoder/ZCode log findings with severity |
-| `guard_status` | — | Whether the Stop hook and MCP server are registered, plus recent events |
+| `guard_status` | — | Registration, `compact_after`, and recent continuation/compaction events |
 
 MCP is request/response: it cannot push a new turn by itself. The Stop hook provides automatic continuation; the tools are for diagnosis, recovery, and cleanup.
 
@@ -177,7 +202,8 @@ Environment overrides for the Stop hook:
 | Variable | Default | Purpose |
 |---|---|---|
 | `DSML_GUARD_MAX_CONTINUATIONS` | `3` | Maximum automatic continuations per session window |
-| `DSML_GUARD_STATE_DIR` | `~/.qoder/state/dsml-guard` | Attempt counters |
+| `DSML_GUARD_COMPACT_AFTER` | `2` | Attempt that triggers context compaction; `0` disables it |
+| `DSML_GUARD_STATE_DIR` | `~/.qoder/state/dsml-guard` | Attempt counters and recovery briefs |
 | `DSML_GUARD_LOG` | `~/.qoder/logs/dsml-guard.log` | Event log |
 
 State expires after 30 minutes. A clean message clears the counter.
@@ -185,16 +211,17 @@ State expires after 30 minutes. A clean message clears the counter.
 ## Safety
 
 - **Documentation is exempt.** Only markup outside code spans counts, so explaining the guard never triggers it.
-- **Bounded.** At most three continuations per session window, then the turn ends with a system message.
+- **Bounded.** At most three continuations per session window, at most one context clear, then the turn ends with a system message.
+- **Context clearing is bounded and non-destructive.** It uses the host's documented Stop decision (`decision: block` + `clearContext: true`); the saved transcript is retained, and the injected brief is limited to the original request, recent tool names, and the last visible progress.
 - **No mutation by default.** The hook reads the message and transcript; it never edits history. Scrubbing is a separate, explicit command that writes a backup first.
 - **Read-only MCP.** None of the five tools writes files or runs commands.
 - **No network.** Everything is local and uses the Python standard library.
 
 ## Compatibility and limits
 
-- Built and verified on Qoder Desktop with the documented `Stop` contract (`last_assistant_message`, `stop_hook_active`, exit `2` + stderr).
+- Built and verified on Qoder with the documented `Stop` contract (`last_assistant_message`, `stop_hook_active`, exit `2` + stderr, and the full `decision: block` + `clearContext` decision).
 - Any host that implements the same Stop hook contract can use the scripts; change the settings path with `--settings`.
-- The guard cannot fix the upstream. It detects, continues, recovers, and cleans up. Prefer endpoints with native structured tool calls when leaks are frequent.
+- The guard cannot fix the upstream. It detects, continues, compacts, recovers, and cleans up. Prefer endpoints with native structured tool calls when leaks are frequent.
 - A truncated block (only closing tags) cannot be reconstructed; the guard tells the model to re-derive instead of guessing.
 
 ## Repository layout
@@ -208,15 +235,21 @@ dsml-toolcall-guard/
 ├── LICENSE                   # MIT
 ├── hooks/settings.example.json
 ├── scripts/
-│   ├── dsml_stop_guard.py    # Stop hook: detect leak, block stop, continue
-│   ├── guard_core.py         # Shared detection + continuation text
+│   ├── dsml_stop_guard.py    # Stop hook: continue, compact context on repeat leak
+│   ├── guard_core.py         # Shared detection + continuation/compaction text
 │   ├── inject_guard.py       # UserPromptSubmit reminder
 │   ├── mcp_server.py         # MCP stdio server (5 tools)
 │   ├── install.py            # Install / uninstall / status
 │   ├── scan_dsml.py          # Log scanner
 │   └── repair_dsml.py        # Recover / scrub
-└── tests/test_guard.py       # 13 offline tests
+└── tests/test_guard.py       # 15 offline tests
 ```
+
+## Keywords
+
+DeepSeek DSML · DSML tool_calls · `|DSML|` leak · tool-call markup printed as text · reply stops mid-sentence · Continue does nothing · turn truncation · poisoned transcript · context poisoning · context compaction · auto-continue · Stop hook · Qoder hooks · Claude Code hooks · Codex hooks · MCP server · MCP stdio · agent skill · AI agent guardrail · tool calling · OpenAI-compatible relay · sheapi · olithm · Python
+
+工具呼叫外洩 · 工具调用泄漏 · 對話截斷 · 对话截断 · 自動續寫 · 自动续写 · 上下文壓縮 · 上下文压缩 · 繼續對話 · 继续对话 · 護欄 · 护栏 · 代理技能 · 智能體工具調用 · 智能体工具调用
 
 ## Development
 
