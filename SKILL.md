@@ -1,5 +1,6 @@
 ---
 name: dsml-toolcall-guard
+license: AGPL-3.0
 description: Never emit DeepSeek DSML tool-call markup as visible text, and auto-recover when it still leaks. A Stop hook detects leaked markup, refuses to end the turn, continues the reply, and on a repeat leak clears the poisoned context and injects a recovery brief instead of leaving the task truncated. MCP tools check, recover, scrub and report status. Use whenever a reply stops mid-sentence, a Continue produces no visible output, a tool call silently does nothing, the model is a DeepSeek/sheapi/relay endpoint, or you need to scan Qoder/ZCode logs for leaked tool markup or a |DSML| loop.
 ---
 

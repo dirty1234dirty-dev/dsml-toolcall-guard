@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/dirty1234dirty-dev/dsml-toolcall-guard/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/dirty1234dirty-dev/dsml-toolcall-guard?style=flat-square"></a>
-  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square"></a>
+  <a href="LICENSE"><img alt="AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-3DA639?style=flat-square"></a>
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio-8B5CF6?style=flat-square">
   <img alt="Auto-continue" src="https://img.shields.io/badge/Stop%20hook-auto--continue-F59E0B?style=flat-square">
@@ -232,7 +232,7 @@ dsml-toolcall-guard/
 ├── README.md                 # English
 ├── README.zh-TW.md           # 繁體中文
 ├── README.zh-CN.md           # 简体中文
-├── LICENSE                   # MIT
+├── LICENSE                   # AGPL-3.0
 ├── hooks/settings.example.json
 ├── scripts/
 │   ├── dsml_stop_guard.py    # Stop hook: continue, compact context on repeat leak
@@ -261,7 +261,7 @@ python -m unittest discover -s tests -v
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+AGPL-3.0. See [LICENSE](LICENSE).
 
 ---
 

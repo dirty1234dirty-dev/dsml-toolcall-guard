@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/dirty1234dirty-dev/dsml-toolcall-guard/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/dirty1234dirty-dev/dsml-toolcall-guard?style=flat-square"></a>
-  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square"></a>
+  <a href="LICENSE"><img alt="AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-3DA639?style=flat-square"></a>
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio-8B5CF6?style=flat-square">
   <img alt="自动续写" src="https://img.shields.io/badge/Stop%20hook-%E8%87%AA%E5%8A%A8%E7%BB%AD%E5%86%99-F59E0B?style=flat-square">
@@ -232,7 +232,7 @@ dsml-toolcall-guard/
 ├── README.md                 # English
 ├── README.zh-TW.md           # 繁體中文
 ├── README.zh-CN.md           # 简体中文
-├── LICENSE                   # MIT
+├── LICENSE                   # AGPL-3.0
 ├── hooks/settings.example.json
 ├── scripts/
 │   ├── dsml_stop_guard.py    # Stop hook：检测泄漏、续写、重复泄漏时压缩上下文
@@ -259,7 +259,7 @@ python -m unittest discover -s tests -v
 
 ## 授权
 
-MIT，详见 [LICENSE](LICENSE)。
+AGPL-3.0，详见 [LICENSE](LICENSE)。
 
 ---
 
