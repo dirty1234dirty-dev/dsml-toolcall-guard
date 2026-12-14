@@ -318,15 +318,26 @@ def main() -> int:
 
     session_id = str(payload.get("session_id") or "unknown")
     message = payload.get("last_assistant_message")
+    source = "payload"
     if not isinstance(message, str):
         message = ""
     if not message.strip():
+        source = "transcript"
         message = last_assistant_from_transcript(payload.get("transcript_path"))
     if not message.strip():
+        log("no_text", session=session_id, payload_keys=sorted(payload))
         clear_attempts(session_id)
         return 0
 
     result = guard_core.inspect(message)
+    log(
+        "checked",
+        session=session_id,
+        leaked=result["leaked"],
+        markers=result["markers"],
+        state=result["state"],
+        source=source,
+    )
     if not result["leaked"]:
         clear_attempts(session_id)
         if result["leaked_in_code"]:
@@ -349,9 +360,10 @@ def main() -> int:
             json.dumps(
                 {
                     "systemMessage": (
-                        "DSML guard: a leak repeated but the attempt state could not be "
-                        "persisted, so automatic continuation was stopped to avoid a loop. "
-                        "Check DSML_GUARD_STATE_DIR or start a fresh session."
+                        "Tool-call guard: malformed output repeated but the attempt "
+                        "state could not be persisted, so automatic continuation was "
+                        "stopped to avoid a loop. Check DSML_GUARD_STATE_DIR or start "
+                        "a fresh session."
                     )
                 },
                 ensure_ascii=False,
@@ -371,7 +383,7 @@ def main() -> int:
             json.dumps(
                 {
                     "systemMessage": (
-                        "DSML guard: the leak persisted after "
+                        "Tool-call guard: malformed output persisted after "
                         f"{limit} automatic continuation(s); stopping to avoid a loop. "
                         "Run `python ~/.agents/skills/dsml-toolcall-guard/scripts/scan_dsml.py --days 1` "
                         "and start a fresh session."

@@ -192,6 +192,33 @@ class StopHookTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertIn("state could not be persisted", proc.stdout)
 
+    def test_reasons_do_not_repeat_markup_tokens(self):
+        result = guard_core.inspect(f"Working.\n{FULL_BLOCK}")
+        reasons = [
+            guard_core.continuation_reason(result, 1, 3),
+            guard_core.continuation_reason(result, 2, 3),
+            guard_core.continuation_reason(result, 3, 3),
+            guard_core.compact_reason(result, 2, 3, "Recovery brief."),
+        ]
+        for reason in reasons:
+            lowered = reason.lower()
+            self.assertNotIn("dsml", lowered)
+            self.assertNotIn("|", reason)
+            self.assertNotIn("invoke", lowered)
+            self.assertNotIn("parameter", lowered)
+            self.assertIn("tool", lowered)
+
+    def test_checked_event_is_logged_for_clean_and_leaked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_hook({"session_id": "s9", "last_assistant_message": "All done."}, tmp)
+            self.run_hook({"session_id": "s9", "last_assistant_message": FULL_BLOCK}, tmp)
+            lines = (Path(tmp) / "guard.log").read_text(encoding="utf-8").splitlines()
+            events = [json.loads(line) for line in lines]
+            checked = [item for item in events if item["event"] == "checked"]
+            self.assertEqual([item["leaked"] for item in checked], [False, True])
+            self.assertEqual(checked[1]["source"], "payload")
+            self.assertTrue(any(item["event"] == "auto_continue" for item in events))
+
 
 class McpTests(unittest.TestCase):
     def test_initialize_list_and_call(self):
@@ -224,17 +251,196 @@ class McpTests(unittest.TestCase):
 
 
 class InjectHookTests(unittest.TestCase):
-    def test_wrapped_hook_specific_output(self):
+    def test_retired_prompt_hook_is_silent(self):
         proc = subprocess.run(
             [sys.executable, str(SCRIPTS / "inject_guard.py")],
-            input="{}",
+            input='{"prompt": "hello"}',
             text=True,
             capture_output=True,
             timeout=20,
         )
-        payload = json.loads(proc.stdout)
-        self.assertEqual(payload["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
-        self.assertIn("additionalContext", payload["hookSpecificOutput"])
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "")
+        self.assertEqual(proc.stderr, "")
+
+
+class InstallerTests(unittest.TestCase):
+    def run_installer(self, *args: str):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "install.py"), *args],
+            text=True,
+            capture_output=True,
+            timeout=20,
+        )
+
+    def test_qoder_install_removes_legacy_prompt_hook_and_dedupes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            config = {
+                "theme": "dark",
+                "hooks": {
+                    "PreToolUse": [{"hooks": [{"type": "command", "command": "python", "args": ["keep.py"]}]}],
+                    "UserPromptSubmit": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python",
+                                    "args": [str(SCRIPTS / "inject_guard.py")],
+                                    "name": "dsml-user-prompt",
+                                    "timeout": 5,
+                                }
+                            ]
+                        }
+                    ],
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python",
+                                    "args": [str(SCRIPTS / "dsml_stop_guard.py")],
+                                    "name": "dsml-stop-guard",
+                                }
+                            ]
+                        }
+                    ],
+                },
+                "mcpServers": {"other": {"command": "other"}},
+            }
+            path.write_text(json.dumps(config), encoding="utf-8")
+
+            proc = self.run_installer("install", "--settings", str(path))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["theme"], "dark")
+            self.assertIn("PreToolUse", data["hooks"])
+            self.assertNotIn("UserPromptSubmit", data["hooks"])
+            stop_entries = [entry for group in data["hooks"]["Stop"] for entry in group["hooks"]]
+            self.assertEqual(len(stop_entries), 1)
+            self.assertEqual(stop_entries[0]["name"], "dsml-stop-guard")
+            self.assertIn("dsml_stop_guard.py", stop_entries[0]["args"][0])
+            self.assertIn("other", data["mcpServers"])
+            self.assertIn("dsml-guard", data["mcpServers"])
+            self.assertEqual(
+                data["mcpServers"]["dsml-guard"]["alwaysAllow"],
+                ["guard_check", "guard_recover", "guard_scrub", "guard_scan", "guard_status"],
+            )
+            backups = list(Path(tmp).glob("settings.json.dsml-bak-*"))
+            self.assertEqual(len(backups), 1)
+
+            again = self.run_installer("install", "--settings", str(path))
+            self.assertEqual(again.returncode, 0)
+            self.assertIn("already installed", again.stdout)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), data)
+
+            status = self.run_installer("status", "--settings", str(path))
+            self.assertEqual(status.returncode, 0)
+            report = json.loads(status.stdout)
+            self.assertTrue(report["stop_hook"])
+            self.assertFalse(report["prompt_hook"])
+            self.assertTrue(report["mcp_server"])
+            self.assertEqual(report["client"], "qoder")
+
+    def test_zcode_install_preserves_other_hooks_and_disabled_mcp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp) / ".zcode" / "cli"
+            config_dir.mkdir(parents=True)
+            path = config_dir / "config.json"
+            config = {
+                "plugins": ["keep"],
+                "hooks": {
+                    "enabled": True,
+                    "events": {
+                        "SessionStart": [
+                            {"hooks": [{"type": "process", "command": "python", "args": ["boot.py"]}]}
+                        ],
+                        "Stop": [
+                            {
+                                "hooks": [
+                                    {
+                                        "type": "process",
+                                        "command": "python",
+                                        "args": ["sweep.py", "--hook"],
+                                        "timeoutMs": 20000,
+                                    }
+                                ]
+                            }
+                        ],
+                        "UserPromptSubmit": [
+                            {
+                                "hooks": [
+                                    {
+                                        "type": "process",
+                                        "command": "python",
+                                        "args": [str(SCRIPTS / "inject_guard.py")],
+                                        "timeoutMs": 8000,
+                                    }
+                                ]
+                            }
+                        ],
+                    },
+                },
+                "mcp": {
+                    "servers": {
+                        "dsml-guard": {
+                            "type": "stdio",
+                            "command": "old-python",
+                            "args": ["old_mcp.py"],
+                            "enabled": False,
+                        },
+                        "other": {"type": "stdio", "command": "other", "args": []},
+                    }
+                },
+            }
+            path.write_text(json.dumps(config), encoding="utf-8")
+
+            proc = self.run_installer("install", "--settings", str(path))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["plugins"], ["keep"])
+            self.assertTrue(data["hooks"]["enabled"])
+            events = data["hooks"]["events"]
+            self.assertIn("SessionStart", events)
+            self.assertNotIn("UserPromptSubmit", events)
+            stop_groups = events["Stop"]
+            self.assertEqual(len(stop_groups), 2)
+            flat = [entry for group in stop_groups for entry in group["hooks"]]
+            self.assertTrue(any("sweep.py" in entry["args"] for entry in flat))
+            added = [entry for entry in flat if any("dsml_stop_guard.py" in arg for arg in entry["args"])]
+            self.assertEqual(len(added), 1)
+            self.assertEqual(added[0]["type"], "process")
+            self.assertEqual(added[0]["timeoutMs"], 10000)
+            mcp = data["mcp"]["servers"]
+            self.assertIn("other", mcp)
+            self.assertFalse(mcp["dsml-guard"]["enabled"])
+            self.assertIn("mcp_server.py", mcp["dsml-guard"]["args"][0])
+
+            status = self.run_installer("status", "--settings", str(path))
+            self.assertEqual(status.returncode, 0)
+            report = json.loads(status.stdout)
+            self.assertEqual(report["client"], "zcode")
+            self.assertTrue(report["stop_hook"])
+            self.assertFalse(report["prompt_hook"])
+            self.assertTrue(report["mcp_server"])
+            self.assertFalse(report["mcp_enabled"])
+
+            again = self.run_installer("install", "--settings", str(path))
+            self.assertIn("already installed", again.stdout)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), data)
+
+            removed = self.run_installer("uninstall", "--settings", str(path))
+            self.assertEqual(removed.returncode, 0)
+            after = json.loads(path.read_text(encoding="utf-8"))
+            events = after["hooks"]["events"]
+            remaining = [entry for group in events["Stop"] for entry in group["hooks"]]
+            self.assertEqual(len(remaining), 1)
+            self.assertIn("sweep.py", remaining[0]["args"])
+            self.assertIn("other", after["mcp"]["servers"])
+            self.assertNotIn("dsml-guard", after["mcp"]["servers"])
+            self.assertEqual(after["plugins"], ["keep"])
+            status = self.run_installer("status", "--settings", str(path))
+            self.assertEqual(status.returncode, 1)
 
 
 if __name__ == "__main__":

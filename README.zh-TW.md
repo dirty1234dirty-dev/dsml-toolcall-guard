@@ -71,6 +71,7 @@ DSML 外洩通常出現在工作階段的上下文／溫度狀態（俗稱 `tmp`
 - **第一次外洩：** 一般續寫就夠，任務只差把它做完。
 - **重複外洩：** 問題在歷史，不在指令；清掉它才能把壞範例移出工作上下文。
 - **Transcript 安全：** 清空不會刪除磁碟上的 transcript，不會遺失內容。
+- **沒有每回合提醒：** 護欄不會把禁用標記的名稱注入每個提示。舊版曾這樣做，重複那些詞彙反而誘發它原本要防止的外洩；安裝器現在會移除找到的舊提醒 hook。
 
 它不會修好上游模型或中轉，但提供一個自動、有上限的脫困方式，直到你能改用原生結構化工具呼叫的端點。
 
@@ -80,7 +81,7 @@ DSML 外洩通常出現在工作階段的上下文／溫度狀態（俗稱 `tmp`
 git clone https://github.com/dirty1234dirty-dev/dsml-toolcall-guard.git
 cd dsml-toolcall-guard
 
-# 安裝 Stop hook、每回合提醒與 MCP 伺服器
+# 安裝 Stop hook 與 MCP 伺服器（Qoder）
 python scripts/install.py install
 
 # 確認註冊狀態
@@ -90,6 +91,8 @@ python scripts/install.py status
 重新啟動 Qoder 或開新工作階段，讓 hook 與 MCP 伺服器載入。安裝器會：
 
 - 預設寫入 `~/.qoder/settings.json`（使用者層級）；
+- 也支援 ZCode（`--client zcode`，寫入 `~/.zcode/cli/config.json`，或 `--client all`）；
+- 只安裝 Stop hook 與 MCP 伺服器，並移除任何舊的每回合提醒 hook；
 - 保留既有設定，並先寫入帶時間戳的備份；
 - 可重複執行（idempotent）；
 - 使用目前的 Python 解譯器，不依賴 `PATH`；
@@ -107,7 +110,7 @@ python scripts/install.py uninstall
 python -m unittest discover -s tests -v
 ```
 
-測試涵蓋標準、扭曲、截斷、純文件、transcript 備援、迴圈上限、上下文壓縮、MCP 握手、hook 輸出與狀態遺失防護等情境。
+測試涵蓋標準、扭曲、截斷、純文件、transcript 備援、迴圈上限、上下文壓縮、MCP 握手、退役 hook 靜默、安裝器遷移、hook 輸出與狀態遺失防護等情境。
 
 直接測試 hook：
 
@@ -163,20 +166,11 @@ python scripts/repair_dsml.py scrub --file poisoned.jsonl --in-place
 
 ## 設定
 
-安裝後的項目（路徑會是你的實際絕對路徑）：
+安裝後的項目（路徑會是你的實際絕對路徑）。Qoder：
 
 ```jsonc
 {
   "hooks": {
-    "UserPromptSubmit": [{
-      "hooks": [{
-        "type": "command",
-        "command": "<python>",
-        "args": ["<repo>/scripts/inject_guard.py"],
-        "name": "dsml-user-prompt",
-        "timeout": 5
-      }]
-    }],
     "Stop": [{
       "hooks": [{
         "type": "command",
@@ -196,6 +190,8 @@ python scripts/repair_dsml.py scrub --file poisoned.jsonl --in-place
   }
 }
 ```
+
+ZCode 使用相同概念，位於 `hooks.events.Stop`（`type: "process"` 項目，含 `timeoutMs` 與 `statusMessage`）及 `mcp.servers.dsml-guard`。
 
 Stop hook 的環境變數：
 
@@ -220,6 +216,7 @@ Stop hook 的環境變數：
 ## 相容性與限制
 
 - 在 Qoder 上建置與驗證，使用官方文件記載的 `Stop` 契約（`last_assistant_message`、`stop_hook_active`、退出 `2` + stderr，以及完整 `decision: block` + `clearContext` 決策）。
+- ZCode 由安裝器透過其 `hooks.events` 設定格式支援；其 Stop hook 契約假設與 Qoder 相同，沒有 `clearContext` 決策的宿主會退化為一般續寫。
 - 任何實作相同 Stop hook 契約的宿主都能使用這些腳本；用 `--settings` 指定設定檔路徑。
 - 護欄無法修復上游。它負責偵測、續寫、壓縮、還原與清理。外洩頻繁時，優先改用原生結構化工具呼叫的端點。
 - 被截斷的區塊（只剩收尾標籤）無法重建；護欄會要求模型重新推導，而不是亂猜。
@@ -237,12 +234,12 @@ dsml-toolcall-guard/
 ├── scripts/
 │   ├── dsml_stop_guard.py    # Stop hook：偵測外洩、續寫、重複外洩時壓縮上下文
 │   ├── guard_core.py         # 共用偵測與續寫／壓縮文字
-│   ├── inject_guard.py       # UserPromptSubmit 提醒
+│   ├── inject_guard.py       # 已退役的提醒 hook：靜默 no-op
 │   ├── mcp_server.py         # MCP stdio 伺服器（5 個工具）
-│   ├── install.py            # 安裝／移除／狀態
+│   ├── install.py            # 安裝／移除／狀態（Qoder + ZCode）
 │   ├── scan_dsml.py          # 日誌掃描
 │   └── repair_dsml.py        # 還原／清除
-└── tests/test_guard.py       # 16 個離線測試
+└── tests/test_guard.py       # 20 個離線測試
 ```
 
 ## 關鍵字

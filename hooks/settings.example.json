@@ -1,18 +1,5 @@
 {
   "hooks": {
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "<absolute path to python>",
-            "args": ["<absolute path to dsml-toolcall-guard>/scripts/inject_guard.py"],
-            "name": "dsml-user-prompt",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [

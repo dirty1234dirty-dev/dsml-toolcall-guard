@@ -64,15 +64,19 @@ continuation fixes the first occurrence; if it recurs, removing the bad history
 from the working context is what breaks the cycle. The transcript is kept on
 disk, so nothing is lost.
 
-Install the hook and MCP server for the current user:
+Install the Stop hook and MCP server for the current user:
 
 ```bash
 python scripts/install.py install
 python scripts/install.py status
 ```
 
-`install` writes to `~/.qoder/settings.json`, backs it up first, and is
-idempotent. `uninstall` removes only the entries it added.
+`install` writes to `~/.qoder/settings.json` by default (use `--client zcode`
+or `--client all` for ZCode's `~/.zcode/cli/config.json`), backs the file up
+first, and is idempotent. It installs only the Stop hook and MCP server and
+removes any legacy per-turn reminder hook: repeating the forbidden markup names
+in every prompt primed the exact leak it was meant to prevent. `uninstall`
+removes only the entries it added.
 
 ## Why this matters more than it looks
 
@@ -116,7 +120,7 @@ exposes five read-only tools:
 | `guard_recover` | Parse complete blocks into real tool calls you can replay |
 | `guard_scrub` | Remove markup from text before it re-enters history |
 | `guard_scan` | Scan recent Qoder/ZCode logs for assistant-authored leaks |
-| `guard_status` | Confirm the Stop hook and MCP server are registered; see `compact_after` and recent continue/compact events |
+| `guard_status` | Confirm the Stop hook and MCP server are registered in Qoder/ZCode, check for a leftover reminder hook, and see `compact_after` and recent continue/compact events |
 
 MCP is request/response, so it cannot continue a turn by itself. The Stop hook
 is what makes continuation automatic; the tools are for diagnosis and repair.

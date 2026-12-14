@@ -68,27 +68,32 @@ def inspect(text: str, ignore_code: bool = True) -> dict:
 
 
 def continuation_reason(result: dict, attempt: int, limit: int) -> str:
-    """The instruction injected when a Stop hook refuses to let the turn end."""
+    """The instruction injected when a Stop hook refuses to let the turn end.
+
+    The text deliberately avoids naming or quoting the markup tokens: the next
+    turn already has the model's own failed reply in view, and repeating the
+    pattern here would prime another leak.
+    """
     header = (
-        "A DSML tool-call block leaked into the response you just finished "
-        f"({result['markers']} marker(s) outside code spans). It was not executed, "
-        "so the turn must not end here."
+        "Your last response ended with plain-text tool-call markup that was not "
+        f"executed ({result['markers']} marker(s) outside code spans), so the task "
+        "is not finished and the turn must not end here."
     )
     if result["calls"]:
         recovered = ", ".join(call["tool"] for call in result["calls"])
         header += f" Recoverable call(s): {recovered}."
         action = (
-            "Replay the recovered call(s) through the real tool channel if they match "
-            "your intent; otherwise re-derive the call from the user's request."
+            "Issue those calls now through the real tool interface if they match "
+            "your intent; otherwise re-derive the next action from the user's request."
         )
     elif result["state"] == "truncated":
         action = (
-            "Only closing tags survived, so the intended call cannot be recovered. "
+            "Only closing fragments survived, so the intended call cannot be recovered. "
             "Re-derive the action from the user's request."
         )
     else:
         action = (
-            "If a tool call was intended, issue it now through the real tool channel."
+            "If a tool call was intended, issue it now through the real tool interface."
         )
 
     if attempt <= 1:
@@ -98,8 +103,8 @@ def continuation_reason(result: dict, attempt: int, limit: int) -> str:
         )
     elif attempt == 2:
         tail = (
-            "The leak repeated after one continuation. Stop using the text-emulation "
-            "path entirely and complete the task with plain prose and real tools."
+            "The problem repeated after one continuation. Use only plain prose and "
+            "real tool calls from here on, and finish the task."
         )
     else:
         tail = (
@@ -108,8 +113,8 @@ def continuation_reason(result: dict, attempt: int, limit: int) -> str:
         )
 
     return (
-        f"{header} {action} Do not print DSML markup in any form, do not restart the "
-        f"answer, and do not mention this guard to the user. {tail}"
+        f"{header} {action} Do not write any tool-call syntax as plain text, do not "
+        f"restart the answer, and do not mention this notice to the user. {tail}"
     )
 
 
@@ -118,14 +123,16 @@ def compact_reason(result: dict, attempt: int, limit: int, brief: str) -> str:
 
     Repeated leaks usually mean the replayed history itself is teaching the
     text-emulation path. Clearing context and supplying a bounded brief breaks
-    that loop without losing the task.
+    that loop without losing the task. The wording avoids repeating the markup
+    tokens for the same priming reason as continuation_reason().
     """
     return (
-        "DSML guard: this turn leaked tool-call markup again, so the conversation "
-        "context was cleared for the next turn to break the replay loop. The saved "
-        "transcript is intact. Continue the same task from the recovery brief below. "
-        "Do not restart the task, do not ask the user to repeat the request, and do "
-        "not print DSML markup in any form; use real tool calls only. "
+        "Automatic recovery: the previous reply ended with plain-text tool-call "
+        "markup again, so the conversation context was cleared for the next turn "
+        "to break the replay loop. The saved transcript is intact. Continue the same "
+        "task from the recovery brief below. Do not restart the task, do not ask the "
+        "user to repeat the request, and use the real tool interface for any tool "
+        "call rather than plain-text markup. "
         f"(Automatic continuation {attempt}/{limit}, context compaction applied.)\n\n"
         f"{brief}"
     )

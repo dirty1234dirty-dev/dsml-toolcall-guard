@@ -71,6 +71,7 @@ DSML leaks usually surface after the session's context/temperature state (often 
 - **First leak:** a normal continuation is enough; the task just needs to finish.
 - **Repeat leak:** the history is the problem, not the instruction. Clearing it removes the bad examples from the working context.
 - **Transcript safety:** the on-disk transcript is never deleted by the clear, so nothing is lost.
+- **No per-turn reminder:** the guard never injects the forbidden markup names into every prompt. Earlier versions did, and repeating those tokens primed the very leak they were meant to prevent; the installer now removes any legacy reminder hook it finds.
 
 This does not repair the upstream model or relay. It gives you an automatic, bounded way out of the loop until you can switch to a native structured tool-call endpoint.
 
@@ -80,7 +81,7 @@ This does not repair the upstream model or relay. It gives you an automatic, bou
 git clone https://github.com/dirty1234dirty-dev/dsml-toolcall-guard.git
 cd dsml-toolcall-guard
 
-# Install the Stop hook, the per-turn reminder, and the MCP server
+# Install the Stop hook and the MCP server (Qoder)
 python scripts/install.py install
 
 # Confirm the registrations
@@ -90,6 +91,8 @@ python scripts/install.py status
 Restart Qoder or start a new session so the hooks and MCP server load. The installer:
 
 - writes to `~/.qoder/settings.json` (user scope) by default;
+- also supports ZCode (`--client zcode`, writing `~/.zcode/cli/config.json`, or `--client all`);
+- installs only the Stop hook and MCP server, and removes any legacy per-turn reminder hook;
 - preserves existing keys and writes a timestamped backup;
 - is idempotent;
 - uses the current Python interpreter, so it does not depend on `PATH`;
@@ -107,7 +110,7 @@ python scripts/install.py uninstall
 python -m unittest discover -s tests -v
 ```
 
-The suite covers canonical, mangled, truncated, documentation-only, transcript-fallback, loop-cap, context-compaction, MCP handshake, hook-output, and state-loss safety cases.
+The suite covers canonical, mangled, truncated, documentation-only, transcript-fallback, loop-cap, context-compaction, MCP handshake, retired hook silence, installer migrations, hook-output, and state-loss safety cases.
 
 To exercise the hook directly:
 
@@ -163,20 +166,11 @@ The parser handles JSON-escaped quoting (`name=\"Bash\"`), both bar widths, sing
 
 ## Configuration
 
-Installed entries (paths are absolute on your machine):
+Installed entries (paths are absolute on your machine). Qoder:
 
 ```jsonc
 {
   "hooks": {
-    "UserPromptSubmit": [{
-      "hooks": [{
-        "type": "command",
-        "command": "<python>",
-        "args": ["<repo>/scripts/inject_guard.py"],
-        "name": "dsml-user-prompt",
-        "timeout": 5
-      }]
-    }],
     "Stop": [{
       "hooks": [{
         "type": "command",
@@ -196,6 +190,8 @@ Installed entries (paths are absolute on your machine):
   }
 }
 ```
+
+ZCode uses the same idea under `hooks.events.Stop` (a `type: "process"` entry with `timeoutMs` and `statusMessage`) and `mcp.servers.dsml-guard`.
 
 Environment overrides for the Stop hook:
 
@@ -220,6 +216,7 @@ State expires after 30 minutes. A clean message clears the counter.
 ## Compatibility and limits
 
 - Built and verified on Qoder with the documented `Stop` contract (`last_assistant_message`, `stop_hook_active`, exit `2` + stderr, and the full `decision: block` + `clearContext` decision).
+- ZCode is supported by the installer through its `hooks.events` config schema; its Stop hook contract is assumed to match Qoder's, and hosts without the `clearContext` decision degrade to a normal continuation.
 - Any host that implements the same Stop hook contract can use the scripts; change the settings path with `--settings`.
 - The guard cannot fix the upstream. It detects, continues, compacts, recovers, and cleans up. Prefer endpoints with native structured tool calls when leaks are frequent.
 - A truncated block (only closing tags) cannot be reconstructed; the guard tells the model to re-derive instead of guessing.
@@ -237,12 +234,12 @@ dsml-toolcall-guard/
 ├── scripts/
 │   ├── dsml_stop_guard.py    # Stop hook: continue, compact context on repeat leak
 │   ├── guard_core.py         # Shared detection + continuation/compaction text
-│   ├── inject_guard.py       # UserPromptSubmit reminder
+│   ├── inject_guard.py       # Retired reminder hook: silent no-op
 │   ├── mcp_server.py         # MCP stdio server (5 tools)
-│   ├── install.py            # Install / uninstall / status
+│   ├── install.py            # Install / uninstall / status (Qoder + ZCode)
 │   ├── scan_dsml.py          # Log scanner
 │   └── repair_dsml.py        # Recover / scrub
-└── tests/test_guard.py       # 16 offline tests
+└── tests/test_guard.py       # 20 offline tests
 ```
 
 ## Keywords

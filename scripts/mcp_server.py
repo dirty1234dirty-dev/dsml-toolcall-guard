@@ -27,7 +27,7 @@ import repair_dsml  # noqa: E402
 import scan_dsml  # noqa: E402
 
 SERVER_NAME = "dsml-guard"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.3.0"
 
 TOOLS = [
     {
@@ -95,7 +95,8 @@ TOOLS = [
     {
         "name": "guard_status",
         "description": (
-            "Report whether the Stop hook and this MCP server are registered, the "
+            "Report whether the Stop hook and this MCP server are registered in Qoder "
+            "and ZCode, whether a retired per-turn reminder hook is still present, the "
             "auto-compaction threshold, and recent continuation or compaction events."
         ),
         "inputSchema": {"type": "object", "properties": {}},
@@ -110,6 +111,70 @@ def _home() -> Path:
 
 def _settings_path() -> Path:
     return _home() / ".qoder" / "settings.json"
+
+
+def _zcode_config_path() -> Path:
+    return _home() / ".zcode" / "cli" / "config.json"
+
+
+def _hook_entries(hooks, client: str):
+    if not isinstance(hooks, dict):
+        return
+    events = hooks.get("events") if client == "zcode" else hooks
+    if not isinstance(events, dict):
+        return
+    for groups in events.values():
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for entry in group.get("hooks") or []:
+                if isinstance(entry, dict):
+                    yield entry
+
+
+def _inspect_client(client: str, path: Path) -> dict:
+    report = {
+        "client": client,
+        "settings": str(path),
+        "settings_exists": path.exists(),
+        "settings_error": None,
+        "stop_hook_registered": False,
+        "prompt_hook_registered": False,
+        "mcp_registered": False,
+        "mcp_enabled": False,
+    }
+    data = {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        if path.exists():
+            report["settings_error"] = f"cannot read {path}: {exc}"
+    except json.JSONDecodeError as exc:
+        report["settings_error"] = f"invalid JSON in {path}: {exc}"
+    if not isinstance(data, dict):
+        return report
+
+    hooks = data.get("hooks")
+    for entry in _hook_entries(hooks, client):
+        blob = json.dumps(entry).lower()
+        if "dsml_stop_guard.py" in blob or entry.get("name") == "dsml-stop-guard":
+            report["stop_hook_registered"] = True
+        if "inject_guard.py" in blob or entry.get("name") == "dsml-user-prompt":
+            report["prompt_hook_registered"] = True
+
+    if client == "zcode":
+        root = data.get("mcp")
+        servers = root.get("servers") if isinstance(root, dict) else None
+    else:
+        servers = data.get("mcpServers")
+    entry = servers.get(SERVER_NAME) if isinstance(servers, dict) else None
+    report["mcp_registered"] = isinstance(servers, dict) and SERVER_NAME in servers
+    report["mcp_enabled"] = report["mcp_registered"] and (
+        not isinstance(entry, dict) or bool(entry.get("enabled", True))
+    )
+    return report
 
 
 def tool_check(args: dict) -> dict:
@@ -157,33 +222,11 @@ def tool_scan(args: dict) -> dict:
 
 
 def tool_status(args: dict) -> dict:
-    settings = _settings_path()
-    data = {}
-    error = None
-    try:
-        data = json.loads(settings.read_text(encoding="utf-8"))
-    except OSError as exc:
-        error = f"cannot read {settings}: {exc}"
-    except json.JSONDecodeError as exc:
-        error = f"invalid JSON in {settings}: {exc}"
-
-    hook_found = False
-    hooks = data.get("hooks") if isinstance(data, dict) else None
-    if isinstance(hooks, dict):
-        for groups in hooks.values():
-            if not isinstance(groups, list):
-                continue
-            for group in groups:
-                if not isinstance(group, dict):
-                    continue
-                for entry in group.get("hooks") or []:
-                    if isinstance(entry, dict):
-                        blob = json.dumps(entry)
-                        if "dsml_stop_guard.py" in blob:
-                            hook_found = True
-
-    mcp = data.get("mcpServers") if isinstance(data, dict) else None
-    mcp_found = isinstance(mcp, dict) and SERVER_NAME in mcp
+    clients = [
+        _inspect_client("qoder", _settings_path()),
+        _inspect_client("zcode", _zcode_config_path()),
+    ]
+    qoder = clients[0]
 
     log_file = _home() / ".qoder" / "logs" / "dsml-guard.log"
     recent = []
@@ -205,10 +248,12 @@ def tool_status(args: dict) -> dict:
         compact_at = 2
 
     return {
-        "settings": str(settings),
-        "settings_error": error,
-        "stop_hook_registered": hook_found,
-        "mcp_registered": mcp_found,
+        "settings": str(qoder["settings"]),
+        "settings_error": qoder["settings_error"],
+        "stop_hook_registered": any(item["stop_hook_registered"] for item in clients),
+        "prompt_hook_registered": any(item["prompt_hook_registered"] for item in clients),
+        "mcp_registered": any(item["mcp_registered"] for item in clients),
+        "clients": clients,
         "compact_after": compact_at,
         "auto_compaction": compact_at > 0,
         "recent_events": recent[-10:],
